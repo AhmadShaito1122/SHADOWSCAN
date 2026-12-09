@@ -98,12 +98,13 @@ TARGET_CLEAN=""
 # =========================
 # Utility functions
 # =========================
-log()      { printf '%s[%s]%s %s\n' "$BLUE" "$(date '+%Y-%m-%d %H:%M:%S')" "$RESET" "$*" | tee -a "$LOG_FILE"; }
-ok()       { printf '%s[+]%s %s\n' "$GREEN" "$RESET" "$*" | tee -a "$LOG_FILE"; }
-warn()     { printf '%s[!]%s %s\n' "$YELLOW" "$RESET" "$*" | tee -a "$LOG_FILE"; }
-err()      { printf '%s[-]%s %s\n' "$RED" "$RESET" "$*" | tee -a "$LOG_FILE"; }
-section()  { printf '\n%s%s==== %s ====%s\n' "$BOLD" "$CYAN" "$*" "$RESET" | tee -a "$LOG_FILE"; }
-debug()    { if [[ "$VERBOSE" == "true" ]]; then printf '%s[DBG]%s %s\n' "$MAGENTA" "$RESET" "$*" | tee -a "$LOG_FILE"; fi; }
+_log_sink() { if [[ -n "${LOG_FILE:-}" ]]; then tee -a "$LOG_FILE"; else cat; fi; }
+log()      { printf '%s[%s]%s %s\n' "$BLUE" "$(date '+%Y-%m-%d %H:%M:%S')" "$RESET" "$*" | _log_sink; }
+ok()       { printf '%s[+]%s %s\n' "$GREEN" "$RESET" "$*" | _log_sink; }
+warn()     { printf '%s[!]%s %s\n' "$YELLOW" "$RESET" "$*" | _log_sink; }
+err()      { printf '%s[-]%s %s\n' "$RED" "$RESET" "$*" | _log_sink; }
+section()  { printf '\n%s%s==== %s ====%s\n' "$BOLD" "$CYAN" "$*" "$RESET" | _log_sink; }
+debug()    { if [[ "$VERBOSE" == "true" ]]; then printf '%s[DBG]%s %s\n' "$MAGENTA" "$RESET" "$*" | _log_sink; fi; }
 
 die() { err "$*"; exit 1; }
 
@@ -194,8 +195,13 @@ interactive_menu() {
   echo "Configure your assessment (press Enter to accept defaults)."
   echo
 
-  read -r -p "Target (IP/host/URL/CIDR): " TARGET
-  read -r -p "Output directory [./pentest_<target>_<ts>]: " OUTDIR
+  read -r -p "Load config/profile JSON (path, or leave blank): " CONFIG_FILE
+  if [[ -n "$CONFIG_FILE" ]]; then
+    load_config
+  fi
+
+  read -r -p "Target (IP/host/URL/CIDR) [${TARGET:-none}]: " _t; TARGET="${_t:-$TARGET}"
+  read -r -p "Output directory [./shadowscan_<target>_<ts>]: " OUTDIR
   echo "Scan mode: 1) full (network + web + vuln)  2) network  3) web"
   read -r -p "Select mode [1]: " _m
   case "${_m:-1}" in 2) MODE="network";; 3) MODE="web";; *) MODE="full";; esac
@@ -211,18 +217,30 @@ interactive_menu() {
   if [[ "$INTENSITY" == "deep" ]]; then
     ok "Deep Test selected: full-port scan + advanced modules enabled."
   fi
-  read -r -p "Ports (top-100/top-1000/full or custom like 1-65535,80,443) [auto]: " PORTS
-  if [[ -z "$PORTS" ]]; then
-    if [[ "$INTENSITY" == "deep" ]]; then PORTS="full"; else PORTS="top-1000"; fi
-  fi
+  read -r -p "Ports (top-100/top-1000/full or custom like 1-65535,80,443) [auto]: " _p
+  if [[ -n "$_p" ]]; then PORTS="$_p"; else if [[ "$INTENSITY" == "deep" ]]; then PORTS="full"; else PORTS="top-1000"; fi; fi
   read -r -p "Use -Pn (no ping)? (y/N): " _np; [[ "${_np,,}" == "y" ]] && NO_PING="true"
-  read -r -p "Enable SQLMap (intrusive)? (y/N): " _sq; [[ "${_sq,,}" == "y" ]] && ENABLE_SQLMAP="true"
-  read -r -p "Enable brute-force checks (intrusive)? (y/N): " _br; [[ "${_br,,}" == "y" ]] && ENABLE_BRUTE="true"
-  read -r -p "Enable commix (intrusive)? (y/N): " _cx; [[ "${_cx,,}" == "y" ]] && ENABLE_COMMIX="true"
-  read -r -p "Enable dalfox XSS active tests? (y/N): " _dx; [[ "${_dx,,}" == "y" ]] && ENABLE_DALFOX="true"
-  read -r -p "Enable wapiti web scan? (Y/n): " _wp; [[ "${_wp,,}" == "n" ]] && ENABLE_WAPITI="false"
-  read -r -p "Enable arjun parameter discovery? (Y/n): " _ar; [[ "${_ar,,}" == "n" ]] && ENABLE_ARJUN="false"
-  read -r -p "Enable URL crawl/discovery (gau/wayback/katana)? (Y/n): " _cr; [[ "${_cr,,}" == "n" ]] && ENABLE_CRAWL="false"
+  read -r -p "Dry run (show commands only, no execution)? (y/N): " _dr; [[ "${_dr,,}" == "y" ]] && DRY_RUN="true"
+  read -r -p "Resume previous run in same output dir? (y/N): " _rs; [[ "${_rs,,}" == "y" ]] && RESUME="true"
+  read -r -p "Per-tool timeout seconds (0 = none) [0]: " _to; TIMEOUT_PER_TOOL="${_to:-$TIMEOUT_PER_TOOL}"
+
+  # Context-aware module prompts
+  if [[ "$MODE" == "full" || "$MODE" == "web" ]]; then
+    read -r -p "Enable SQLMap (intrusive)? (y/N): " _sq; [[ "${_sq,,}" == "y" ]] && ENABLE_SQLMAP="true"
+    read -r -p "Enable commix (intrusive)? (y/N): " _cx; [[ "${_cx,,}" == "y" ]] && ENABLE_COMMIX="true"
+    read -r -p "Enable dalfox XSS active tests? (y/N): " _dx; [[ "${_dx,,}" == "y" ]] && ENABLE_DALFOX="true"
+    read -r -p "Enable wapiti web scan? (Y/n): " _wp; [[ "${_wp,,}" == "n" ]] && ENABLE_WAPITI="false"
+    read -r -p "Enable arjun parameter discovery? (Y/n): " _ar; [[ "${_ar,,}" == "n" ]] && ENABLE_ARJUN="false"
+    read -r -p "Enable URL crawl/discovery (gau/wayback/katana)? (Y/n): " _cr; [[ "${_cr,,}" == "n" ]] && ENABLE_CRAWL="false"
+  else
+    ENABLE_WAPITI="false"; ENABLE_ARJUN="false"; ENABLE_CRAWL="false"; ENABLE_SQLMAP="false"; ENABLE_COMMIX="false"; ENABLE_DALFOX="false"
+  fi
+  if [[ "$MODE" == "full" || "$MODE" == "network" ]]; then
+    read -r -p "Enable brute-force checks (intrusive)? (y/N): " _br; [[ "${_br,,}" == "y" ]] && ENABLE_BRUTE="true"
+  else
+    ENABLE_BRUTE="false"
+  fi
+
   read -r -p "Verbose output? (y/N): " _vb; [[ "${_vb,,}" == "y" ]] && VERBOSE="true"
   read -r -p "Skip phases (comma-separated: recon,network,enum,web,vuln) [none]: " SKIP_PHASES
   read -r -p "Run only phases (comma-separated) [all]: " ONLY_PHASES
@@ -231,13 +249,20 @@ interactive_menu() {
   echo "${BOLD}Selected configuration:${RESET}"
   echo "  Target:    $TARGET"
   echo "  Mode:      $MODE"
-  echo "  Intensity: $INTENSITY"
+  echo "  Profile:   $INTENSITY"
   echo "  Ports:     $PORTS"
-  echo "  Output:    ${OUTDIR:-<auto>}"
-  echo "  No-ping:   $NO_PING"
+  echo "  Output:    ${OUTDIR:-<auto ./shadowscan_<target>_<ts>>}"
+  echo "  No-ping:   $NO_PING | Dry-run: $DRY_RUN | Resume: $RESUME | Timeout: ${TIMEOUT_PER_TOOL}s"
   echo "  SQLMap:    $ENABLE_SQLMAP | Brute: $ENABLE_BRUTE | Commix: $ENABLE_COMMIX | Dalfox: $ENABLE_DALFOX"
   echo "  Wapiti:    $ENABLE_WAPITI | Arjun: $ENABLE_ARJUN | Crawl: $ENABLE_CRAWL"
+  echo "  Skip:      ${SKIP_PHASES:-none} | Only: ${ONLY_PHASES:-all}"
   echo
+
+  # Intrusive warning
+  if [[ "$ENABLE_SQLMAP" == "true" || "$ENABLE_BRUTE" == "true" || "$ENABLE_COMMIX" == "true" || "$ENABLE_DALFOX" == "true" ]]; then
+    warn "Intrusive modules enabled. Ensure scope/authorization explicitly allows them."
+  fi
+
   read -r -p "Do you have WRITTEN AUTHORIZATION to test this target? (type 'yes'): " _auth
   if [[ "${_auth,,}" != "yes" ]]; then
     die "Authorization not confirmed. Exiting."
@@ -677,6 +702,51 @@ report_finalize() {
     size=$(du -h "$f" 2>/dev/null | awk '{print $1}')
     report_append "| file | \`$rel\` | $size |"
   done < <(find "$OUTDIR" -type f \( -name '*.txt' -o -name '*.xml' -o -name '*.nmap' -o -name '*.gnmap' -o -name '*.json' -o -name '*.md' -o -name '*.csv' -o -name '*.html' \) | sort | head -n 300)
+
+  # Normalized findings export (basic auto-extraction)
+  if have python3; then
+    python3 - "$OUTDIR" "$OUTDIR/logs/findings.json" "$OUTDIR/logs/findings.csv" <<'PY'
+import sys, os, re, json, csv
+outdir, jpath, cpath = sys.argv[1], sys.argv[2], sys.argv[3]
+patterns = [
+  ('critical', re.compile(r'\[critical\]|CRITICAL|Remote Code Execution|\bRCE\b', re.I)),
+  ('high', re.compile(r'\[high\]|HIGH|SQL injection|Command Injection|\bLFI\b|\bRFI\b|\bSSRF\b|\bXXE\b', re.I)),
+  ('medium', re.compile(r'\[medium\]|MEDIUM|Cross-Site Scripting|\bXSS\b|CSRF|Open redirect|Directory listing', re.I)),
+  ('low', re.compile(r'\[low\]|LOW|weak cipher|self-signed|expired certificate|missing security header', re.I)),
+  ('info', re.compile(r'\[info\]|INFO|CVE-\d{4}-\d+', re.I)),
+]
+seen=set(); findings=[]
+for root,_,files in os.walk(outdir):
+    for fn in files:
+        if not fn.endswith(('.txt','.nmap','.json','.md','.csv','.xml')): continue
+        p=os.path.join(root,fn)
+        rel=os.path.relpath(p,outdir)
+        try:
+            with open(p,errors='ignore') as f:
+                for i,line in enumerate(f,1):
+                    line=line.strip()
+                    if not line or len(line)>500: continue
+                    sev=None
+                    for s,rx in patterns:
+                        if rx.search(line): sev=s; break
+                    if not sev: continue
+                    key=(sev,rel,line[:200])
+                    if key in seen: continue
+                    seen.add(key)
+                    findings.append({"severity":sev,"source":rel,"line":i,"evidence":line[:400]})
+                    if len(findings)>=1000: break
+        except Exception:
+            pass
+        if len(findings)>=1000: break
+    if len(findings)>=1000: break
+open(jpath,'w').write(json.dumps({"count":len(findings),"findings":findings}, indent=2))
+with open(cpath,'w',newline='') as f:
+    w=csv.DictWriter(f, fieldnames=["severity","source","line","evidence"])
+    w.writeheader(); w.writerows(findings)
+print(jpath)
+PY
+    ok "Findings export: $OUTDIR/logs/findings.json / findings.csv"
+  fi
 
   # JSON summary
   if have python3; then
@@ -1339,17 +1409,48 @@ collect_web_targets() {
     add_web "$TARGET_URL"
   fi
 
-  # Common ports based on scan results
+  # Dynamic: parse nmap XML for http/https services
   local ports_to_try=()
-  if [[ ${#OPEN_TCP_PORTS[@]} -gt 0 ]]; then
-    for p in "${OPEN_TCP_PORTS[@]}"; do
-      case "$p" in
-        80|81|443|8000|8008|8080|8081|8443|8888|9443|10000|3000|5000|9000|9443) ports_to_try+=("$p") ;;
-      esac
-    done
-  else
-    # Fallback common ports
-    IFS=',' read -r -a ports_to_try <<< "$WEB_PORTS"
+  local xml="$OUTDIR/network/nmap_services.xml"
+  [[ ! -f "$xml" ]] && xml="$OUTDIR/network/nmap_web_ports.xml"
+  if [[ -f "$xml" ]] && have python3; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && ports_to_try+=("$line")
+    done < <(python3 - "$xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    tree=ET.parse(sys.argv[1])
+    for p in tree.findall('.//port'):
+        if p.get('protocol')!='tcp': continue
+        state=p.find('state')
+        if state is None or state.get('state')!='open': continue
+        port=p.get('portid')
+        svc=p.find('service')
+        name=(svc.get('name') if svc is not None else '') or ''
+        tunnel=(svc.get('tunnel') if svc is not None else '') or ''
+        product=(svc.get('product') if svc is not None else '') or ''
+        hint=(name+' '+tunnel+' '+product).lower()
+        if any(k in hint for k in ['http','https','ssl','tls','web']):
+            print(port)
+        elif port in ('80','81','443','8000','8080','8081','8443','8888','9443','10000','3000','5000','9000'):
+            print(port)
+except Exception:
+    pass
+PY
+)
+  fi
+
+  # Fallback: use parsed open ports / common ports
+  if [[ ${#ports_to_try[@]} -eq 0 ]]; then
+    if [[ ${#OPEN_TCP_PORTS[@]} -gt 0 ]]; then
+      for p in "${OPEN_TCP_PORTS[@]}"; do
+        case "$p" in
+          80|81|443|8000|8008|8080|8081|8443|8888|9443|10000|3000|5000|9000|9443) ports_to_try+=("$p") ;;
+        esac
+      done
+    else
+      IFS=',' read -r -a ports_to_try <<< "$WEB_PORTS"
+    fi
   fi
 
   for p in "${ports_to_try[@]}"; do
@@ -1698,16 +1799,26 @@ run_for_target() {
   report_append "**Missing (${#MISSING_TOOLS[@]}):** ${MISSING_TOOLS[*]}\n"
   report_append "---\n"
 
+  # progress counters
+  PHASE_NUM=0
+  case "$MODE" in
+    network) PHASE_TOTAL=4 ;;
+    web) PHASE_TOTAL=4 ;;
+    full) PHASE_TOTAL=5 ;;
+    *) PHASE_TOTAL=5 ;;
+  esac
+
   case "$MODE" in
     network)
-      should_run_phase recon   && recon_passive
-      should_run_phase network && network_scan
-      should_run_phase enum    && service_enum
-      should_run_phase vuln    && vuln_scan
+      CURRENT_PHASE="recon";   PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Reconnaissance";    should_run_phase recon   && recon_passive
+      CURRENT_PHASE="network"; PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Network scan";      should_run_phase network && network_scan
+      CURRENT_PHASE="enum";    PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Service enum";      should_run_phase enum    && service_enum
+      CURRENT_PHASE="vuln";    PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Vulnerability assessment"; should_run_phase vuln && vuln_scan
       ;;
     web)
-      should_run_phase recon && recon_passive
+      CURRENT_PHASE="recon"; PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Reconnaissance"; should_run_phase recon && recon_passive
       # light port probe for common web ports to discover services
+      CURRENT_PHASE="network"; PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Web port probe"
       if should_run_phase network && have nmap; then
         section "Phase 2 (Web mode): Quick port probe for web services"
         report_append "## 2. Quick Web Port Probe\n"
@@ -1719,15 +1830,15 @@ run_for_target() {
           mapfile -t OPEN_TCP_PORTS < <(grep -E '^[0-9]+/tcp\s+open' "$out/nmap_web_ports.nmap" | awk -F/ '{print $1}' | sort -n | uniq || true)
         fi
       fi
-      should_run_phase web  && web_scan
-      should_run_phase vuln && vuln_scan
+      CURRENT_PHASE="web";  PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Web application scan"; should_run_phase web  && web_scan
+      CURRENT_PHASE="vuln"; PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Vulnerability assessment"; should_run_phase vuln && vuln_scan
       ;;
     full)
-      should_run_phase recon   && recon_passive
-      should_run_phase network && network_scan
-      should_run_phase enum    && service_enum
-      should_run_phase web     && web_scan
-      should_run_phase vuln    && vuln_scan
+      CURRENT_PHASE="recon";   PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Reconnaissance"; should_run_phase recon   && recon_passive
+      CURRENT_PHASE="network"; PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Network scan";   should_run_phase network && network_scan
+      CURRENT_PHASE="enum";    PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Service enum";   should_run_phase enum    && service_enum
+      CURRENT_PHASE="web";     PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Web application scan"; should_run_phase web && web_scan
+      CURRENT_PHASE="vuln";    PHASE_NUM=$((PHASE_NUM+1)); log "Progress [$PHASE_NUM/$PHASE_TOTAL]: Vulnerability assessment"; should_run_phase vuln && vuln_scan
       ;;
   esac
 
@@ -1739,6 +1850,27 @@ run_for_target() {
 # =========================
 # Main
 # =========================
+CURRENT_PHASE="init"
+PHASE_NUM=0
+PHASE_TOTAL=0
+
+on_interrupt() {
+  echo
+  warn "Interrupted by user (Ctrl+C). Saving partial results..."
+  if [[ -n "${REPORT_MD:-}" && -f "${REPORT_MD:-}" ]]; then
+    report_append "\n---\n## Interrupted\nScan interrupted by user at $(date -Iseconds) during phase: ${CURRENT_PHASE}\n"
+    report_finalize || true
+  fi
+  exit 130
+}
+trap on_interrupt INT TERM
+
+phase_start() {
+  CURRENT_PHASE="$1"
+  PHASE_NUM=$((PHASE_NUM+1))
+  section "[$PHASE_NUM/$PHASE_TOTAL] $1"
+}
+
 main() {
   if [[ $# -eq 0 ]]; then
     interactive_menu
