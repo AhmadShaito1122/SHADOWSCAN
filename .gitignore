@@ -1,0 +1,11 @@
+# Scan outputs
+shadowscan_*/
+pentest_*/
+scan_*/
+*.log
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

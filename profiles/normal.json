@@ -1,0 +1,17 @@
+{
+  "mode": "full",
+  "intensity": "normal",
+  "ports": "top-1000",
+  "no_ping": false,
+  "enable_sqlmap": false,
+  "enable_brute": false,
+  "enable_commix": false,
+  "enable_dalfox": false,
+  "enable_wapiti": true,
+  "enable_arjun": true,
+  "enable_crawl": true,
+  "dry_run": false,
+  "resume": false,
+  "timeout": 0,
+  "format": "all"
+}
