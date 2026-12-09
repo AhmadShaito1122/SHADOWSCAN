@@ -768,61 +768,151 @@ PY
     ok "JSON summary: $OUTDIR/logs/summary.json"
   fi
 
-  # Build HTML report if possible (improved)
+  # Build HTML report if possible (improved dashboard)
   if have python3; then
-    python3 - "$REPORT_MD" "$REPORT_HTML" <<'PY'
-import sys, html, pathlib, re
-md_path, html_path = sys.argv[1], sys.argv[2]
-text = pathlib.Path(md_path).read_text(errors='ignore')
-escaped = html.escape(text)
-lines = []
-for line in escaped.splitlines():
-    if line.startswith('# '):
-        lines.append(f'<h1>{line[2:]}</h1>')
-    elif line.startswith('## '):
-        lines.append(f'<h2>{line[3:]}</h2>')
-    elif line.startswith('### '):
-        lines.append(f'<h3>{line[4:]}</h3>')
-    elif line.startswith('- '):
-        lines.append(f'<div class="li">• {line[2:]}</div>')
-    elif re.match(r'^\|.*\|$', line):
-        lines.append(f'<div class="tbl">{line}</div>')
-    elif line.strip() == '':
-        lines.append('<div class="sp"></div>')
-    else:
-        lines.append(f'<div>{line}</div>')
-body = "\n".join(lines)
-html_doc = f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pentest Report</title>
+    python3 - "$REPORT_MD" "$REPORT_HTML" "$OUTDIR/logs/findings.json" "$OUTDIR/logs/summary.json" "$TARGET_HOST" "$TARGET_IP" "$MODE" "$INTENSITY" "$duration" "$open_ports_count" "$web_targets_count" <<'PY'
+import sys, html, pathlib, json, re, os
+md_path, html_path, findings_path, summary_path = sys.argv[1:5]
+target_host, target_ip, mode, intensity, duration, open_ports, web_targets = sys.argv[5:12]
+md = pathlib.Path(md_path).read_text(errors='ignore')
+escaped = html.escape(md)
+
+findings=[]
+if os.path.exists(findings_path):
+    try:
+        data=json.loads(pathlib.Path(findings_path).read_text(errors='ignore'))
+        findings=data.get('findings',[]) if isinstance(data,dict) else []
+    except Exception:
+        findings=[]
+
+counts={'critical':0,'high':0,'medium':0,'low':0,'info':0}
+for f in findings:
+    sev=str(f.get('severity','info')).lower()
+    counts[sev]=counts.get(sev,0)+1
+
+def esc(x): return html.escape(str(x))
+
+rows=[]
+for f in findings[:500]:
+    sev=esc(str(f.get('severity','info')).lower())
+    src=esc(f.get('source',''))
+    line=esc(f.get('line',''))
+    ev=esc(f.get('evidence',''))
+    rows.append("<tr><td><span class='badge "+sev+"'>"+sev.upper()+"</span></td><td>"+src+"</td><td>"+line+"</td><td class='ev'>"+ev+"</td></tr>")
+findings_table = "\n".join(rows) if rows else "<tr><td colspan='4'>No auto-extracted findings.</td></tr>"
+
+art_rows=[]
+root = str(pathlib.Path(md_path).parent)
+for dirpath,_,files in os.walk(root):
+    for fn in sorted(files):
+        p=os.path.join(dirpath,fn)
+        rel=os.path.relpath(p,root)
+        if not re.search(r'\.(txt|xml|nmap|gnmap|json|md|csv|html)$', fn): continue
+        try: size=os.path.getsize(p)
+        except Exception: size=0
+        art_rows.append((rel,size))
+art_rows=art_rows[:400]
+art_html = "\n".join("<tr><td>"+esc(r)+"</td><td>"+str(s)+"</td></tr>" for r,s in art_rows) or "<tr><td colspan='2'>No artifacts.</td></tr>"
+
+lines=[]
+for line in md.splitlines():
+    e=html.escape(line)
+    if line.startswith('# '): lines.append('<h1>'+e[2:]+'</h1>')
+    elif line.startswith('## '): lines.append('<h2>'+e[3:]+'</h2>')
+    elif line.startswith('### '): lines.append('<h3>'+e[4:]+'</h3>')
+    elif line.startswith('- '): lines.append('<div class="li">• '+e[2:]+'</div>')
+    elif re.match(r'^\|.*\|$', line): lines.append('<div class="tbl">'+e+'</div>')
+    elif line.strip() == '': lines.append('<div class="sp"></div>')
+    else: lines.append('<div>'+e+'</div>')
+body="\n".join(lines)
+
+template = '''<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHADOWSCAN Report - __TARGET__</title>
 <style>
-body{{font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:1200px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#111;background:#fff}}
-h1,h2,h3{{line-height:1.25;margin:1rem 0 .5rem}}
-h1{{border-bottom:2px solid #222;padding-bottom:.3rem}}
-h2{{border-bottom:1px solid #ddd;padding-bottom:.2rem;margin-top:1.5rem}}
-pre, .raw{{background:#f6f8fa;border:1px solid #d0d7de;padding:1rem;overflow:auto;border-radius:6px;white-space:pre-wrap}}
-code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
-.tbl{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overflow:auto}}
-.li{{margin-left:1rem}}
-.sp{{height:.5rem}}
-.notice{{background:#fff8c5;border:1px solid #d4a72c;padding:.75rem 1rem;border-radius:6px;margin-bottom:1rem}}
-</style>
-</head>
-<body>
-<div class="notice"><strong>Confidential:</strong> Authorized penetration test report. Automated findings require manual validation. Raw Markdown is also saved as <code>report.md</code>.</div>
-{body}
-<hr>
-<h2>Raw Report (Markdown Source)</h2>
-<pre class="raw">{escaped}</pre>
-</body>
-</html>"""
-pathlib.Path(html_path).write_text(html_doc)
+:root{--bg:#0f172a;--panel:#111827;--card:#1f2937;--muted:#94a3b8;--text:#e5e7eb;--accent:#22c55e;--line:#334155}
+*{box-sizing:border-box} body{margin:0;font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,Arial,sans-serif;background:#0b1220;color:var(--text)}
+.wrap{max-width:1400px;margin:0 auto;padding:20px}
+.header{padding:20px;border:1px solid var(--line);background:linear-gradient(135deg,#111827,#0b1220);border-radius:12px;margin-bottom:16px}
+h1,h2,h3{margin:.2rem 0 .8rem 0} h1{font-size:28px} .sub{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:16px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.card .k{color:var(--muted);font-size:12px;text-transform:uppercase} .card .v{font-size:24px;font-weight:700;margin-top:6px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.tabbtn{background:#111827;color:var(--text);border:1px solid var(--line);padding:10px 14px;border-radius:8px;cursor:pointer}
+.tabbtn.active{background:#1d4ed8;border-color:#3b82f6}
+.view{display:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+.view.active{display:block}
+table{width:100%;border-collapse:collapse;font-size:14px} th,td{border-bottom:1px solid var(--line);padding:10px;vertical-align:top;text-align:left}
+th{color:#bfdbfe;position:sticky;top:0;background:#111827} .ev{font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.badge{padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700;display:inline-block}
+.critical{background:#7f1d1d;color:#fecaca} .high{background:#7c2d12;color:#fed7aa} .medium{background:#78350f;color:#fde68a} .low{background:#164e63;color:#a5f3fc} .info{background:#1e3a8a;color:#bfdbfe}
+.tbl{font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow:auto;padding:2px 0} .li{margin-left:14px;padding:2px 0} .sp{height:8px}
+pre{white-space:pre-wrap;word-break:break-word;background:#0b1220;border:1px solid var(--line);padding:12px;border-radius:8px;max-height:70vh;overflow:auto}
+.notice{background:#172554;border:1px solid #1d4ed8;padding:10px 12px;border-radius:8px;margin:10px 0;color:#dbeafe}
+.small{color:var(--muted);font-size:12px}
+</style></head>
+<body><div class="wrap">
+  <div class="header">
+    <h1>SHADOWSCAN — Penetration Test Report</h1>
+    <div class="sub">Created by Ahmad Shaito | Target: <strong>__TARGET__</strong> (__IP__) | Mode: __MODE__ | Profile: __PROFILE__ | Duration: __DURATION__s</div>
+    <div class="notice">Confidential — Authorized testing only. Automated findings require manual validation.</div>
+  </div>
+  <div class="cards">
+    <div class="card"><div class="k">Open TCP Ports</div><div class="v">__OPEN_PORTS__</div></div>
+    <div class="card"><div class="k">Web Targets</div><div class="v">__WEB_TARGETS__</div></div>
+    <div class="card"><div class="k">Critical</div><div class="v">__CRITICAL__</div></div>
+    <div class="card"><div class="k">High</div><div class="v">__HIGH__</div></div>
+    <div class="card"><div class="k">Medium</div><div class="v">__MEDIUM__</div></div>
+    <div class="card"><div class="k">Low / Info</div><div class="v">__LOW__ / __INFO__</div></div>
+  </div>
+  <div class="tabs">
+    <button class="tabbtn active" onclick="showView('dashboard',this)">Dashboard</button>
+    <button class="tabbtn" onclick="showView('findings',this)">Findings</button>
+    <button class="tabbtn" onclick="showView('artifacts',this)">Artifacts</button>
+    <button class="tabbtn" onclick="showView('raw',this)">Raw Report</button>
+  </div>
+  <div id="dashboard" class="view active"><h2>Dashboard (Full Report View)</h2><p class="small">Full structured report view. Use tabs for filtered views.</p>__BODY__</div>
+  <div id="findings" class="view"><h2>Findings (Auto-Extracted)</h2><p class="small">Heuristic extraction from tool outputs. Validate manually.</p><div style="overflow:auto; max-height:75vh;"><table><thead><tr><th>Severity</th><th>Source</th><th>Line</th><th>Evidence</th></tr></thead><tbody>__FINDINGS__</tbody></table></div></div>
+  <div id="artifacts" class="view"><h2>Artifacts / Evidence Files</h2><div style="overflow:auto; max-height:75vh;"><table><thead><tr><th>File</th><th>Size (bytes)</th></tr></thead><tbody>__ARTIFACTS__</tbody></table></div></div>
+  <div id="raw" class="view"><h2>Raw Markdown Report</h2><pre>__RAW__</pre></div>
+</div>
+<script>
+function showView(id,btn){
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.querySelectorAll('.tabbtn').forEach(b=>b.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+  btn.classList.add('active');
+}
+</script>
+</body></html>'''
+
+repls = {
+  '__TARGET__': esc(target_host),
+  '__IP__': esc(target_ip),
+  '__MODE__': esc(mode),
+  '__PROFILE__': esc(intensity.upper()),
+  '__DURATION__': esc(duration),
+  '__OPEN_PORTS__': esc(open_ports),
+  '__WEB_TARGETS__': esc(web_targets),
+  '__CRITICAL__': str(counts.get('critical',0)),
+  '__HIGH__': str(counts.get('high',0)),
+  '__MEDIUM__': str(counts.get('medium',0)),
+  '__LOW__': str(counts.get('low',0)),
+  '__INFO__': str(counts.get('info',0)),
+  '__BODY__': body,
+  '__FINDINGS__': findings_table,
+  '__ARTIFACTS__': art_html,
+  '__RAW__': escaped,
+}
+out = template
+for k,v in repls.items():
+    out = out.replace(k, v)
+pathlib.Path(html_path).write_text(out, encoding='utf-8')
 print(html_path)
 PY
-    ok "HTML report: $REPORT_HTML"
+    ok "HTML report (dashboard): $REPORT_HTML"
   fi
 
   ok "Markdown report: $REPORT_MD"
