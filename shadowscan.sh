@@ -449,6 +449,9 @@ check_dependencies() {
     searchsploit msfconsole msfvenom
     # scanners / cms
     wpscan droopescan joomscan
+    # AD / internal / API / evidence
+    netexec nxc ldapdomaindump kerbrute certipy-ad bloodhound-python impacket-secretsdump
+    dnsx kiterunner kr jwt_tool gowitness eyewitness aquatone
     # port scanners
     masscan rustscan naabu unicornscan
     # reporting / utility
@@ -1174,6 +1177,12 @@ recon_passive() {
     report_section_file "httpx Probe" "$out/httpx_probe.txt"
   fi
 
+  # dnsx validation (resolve/discover)
+  if have dnsx; then
+    run_shell "dnsx DNS resolve/validation" "$out/dnsx.txt" "printf '%s\n' '$TARGET_HOST' | dnsx -silent -a -aaaa -mx -ns -txt -resp 2>/dev/null | head -n 200"
+    report_section_file "dnsx" "$out/dnsx.txt"
+  fi
+
   # DNS brute force (fierce) in deep mode
   if have fierce && [[ "$INTENSITY" == "deep" ]]; then
     run_cmd "fierce DNS enum" "$out/fierce.txt" fierce --domain "$TARGET_HOST"
@@ -1299,8 +1308,12 @@ service_enum() {
   # SSH (22)
   if port_open 22; then
     if have nmap; then
-      run_cmd "Nmap SSH scripts" "$out/ssh_nmap.txt" nmap -Pn -p 22 --script ssh2-enum-algos,ssh-hostkey,ssh-auth-methods "$TARGET_HOST"
+      run_cmd "Nmap SSH scripts" "$out/ssh_nmap.txt" nmap -Pn -p 22 --script ssh2-enum-algos,ssh-hostkey,ssh-auth-methods,sshv1,ssh-brute "$TARGET_HOST"
       report_section_file "SSH Enumeration" "$out/ssh_nmap.txt"
+    fi
+    if have ssh-audit; then
+      run_cmd "ssh-audit" "$out/ssh_audit.txt" ssh-audit "$TARGET_HOST"
+      report_section_file "SSH Audit" "$out/ssh_audit.txt"
     fi
   fi
 
@@ -1357,6 +1370,10 @@ service_enum() {
       run_cmd "enum4linux" "$out/enum4linux.txt" enum4linux -a "$TARGET_HOST"
       report_section_file "enum4linux" "$out/enum4linux.txt"
     fi
+    if have rpcclient; then
+      run_shell "rpcclient null session enum" "$out/rpcclient_null.txt" "rpcclient -U '' -N -c 'srvinfo;enumdomusers;enumdomgroups;querydominfo;netshareenum;netshareenumall' '$TARGET_HOST' 2>&1 | head -n 200"
+      report_section_file "rpcclient (null session)" "$out/rpcclient_null.txt"
+    fi
   fi
 
   # SNMP (161)
@@ -1384,6 +1401,11 @@ service_enum() {
     if have ldapsearch; then
       run_shell "ldapsearch anonymous base" "$out/ldapsearch_base.txt" "ldapsearch -x -H 'ldap://$TARGET_HOST' -s base namingcontexts 2>&1"
       report_section_file "LDAP Base Naming Contexts" "$out/ldapsearch_base.txt"
+    fi
+    if have ldapdomaindump; then
+      mkdir -p "$out/ldapdomaindump"
+      run_cmd "ldapdomaindump (anonymous attempt)" "$out/ldapdomaindump.txt" ldapdomaindump "ldap://$TARGET_HOST" -o "$out/ldapdomaindump"
+      report_section_file "ldapdomaindump" "$out/ldapdomaindump.txt"
     fi
   fi
 
@@ -1564,11 +1586,26 @@ PY
   # Also try plain https on host
   add_web "https://${TARGET_HOST}"
 
+  # Validate live web targets with httpx if available
+  if have httpx && [[ ${#WEB_TARGETS[@]} -gt 0 ]]; then
+    local tmp_urls="$OUTDIR/web/_candidate_urls.txt"
+    printf '%s\n' "${WEB_TARGETS[@]}" | sort -u > "$tmp_urls"
+    run_shell "httpx validate live web targets" "$OUTDIR/web/httpx_live.txt" "cat '$tmp_urls' | httpx -silent -mc 200,201,204,301,302,307,308,401,403,405 -title -tech-detect -status-code -server -o '$OUTDIR/web/httpx_live.txt' 2>/dev/null || true"
+    if [[ -s "$OUTDIR/web/httpx_live.txt" ]]; then
+      report_section_file "Live Web Targets (httpx)" "$OUTDIR/web/httpx_live.txt"
+      # keep discovered URLs but also add any new ones
+      while IFS= read -r line; do
+        local u; u=$(echo "$line" | awk '{print $1}')
+        [[ "$u" =~ ^https?:// ]] && add_web "$u"
+      done < "$OUTDIR/web/httpx_live.txt"
+    fi
+  fi
+
   if [[ ${#WEB_TARGETS[@]} -eq 0 ]]; then
     warn "No web targets identified."
   else
     ok "Web targets (${#WEB_TARGETS[@]}):"
-    for u in "${WEB_TARGETS[@]}"; do echo "  - $u" | tee -a "$LOG_FILE"; done
+    for u in "${WEB_TARGETS[@]}"; do echo "  - $u" | _log_sink; done
   fi
 }
 
@@ -1713,6 +1750,28 @@ web_scan() {
       report_section_file "Commix ($url)" "$wout/commix.txt"
     fi
 
+    # Screenshots (gowitness) for evidence
+    if have gowitness; then
+      mkdir -p "$out/screenshots_$safe"
+      run_cmd "gowitness screenshot ($url)" "$wout/gowitness.txt" gowitness single --url "$url" --screenshot-path "$out/screenshots_$safe" --disable-db --disable-logging
+      report_section_file "gowitness ($url)" "$wout/gowitness.txt"
+    elif have eyewitness; then
+      mkdir -p "$out/eyewitness_$safe"
+      run_cmd "EyeWitness ($url)" "$wout/eyewitness.txt" eyewitness --web --single "$url" -d "$out/eyewitness_$safe" --no-prompt
+      report_section_file "EyeWitness ($url)" "$wout/eyewitness.txt"
+    fi
+
+    # API endpoint discovery (kiterunner) in deep mode
+    if [[ "$INTENSITY" == "deep" ]] && { have kiterunner || have kr; }; then
+      local krbin="kiterunner"; have kr && krbin="kr"
+      run_cmd "Kiterunner API discovery ($url)" "$wout/kiterunner.txt" "$krbin" scan "$url" -w /usr/share/wordlists/dirb/common.txt
+      report_section_file "Kiterunner ($url)" "$wout/kiterunner.txt"
+    fi
+
+    # JWT passive detection (evidence for manual validation)
+    run_shell "JWT token detection ($url)" "$wout/jwt_check.txt" "grep -Eo 'eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9._-]+\\.[A-Za-z0-9._-]*' '$wout/probe.txt' '$wout/common_files.txt' 2>/dev/null | head -n 5 || echo 'No JWT token detected in initial responses.'"
+    report_section_file "JWT Check ($url)" "$wout/jwt_check.txt"
+
     # SSL/TLS scan for HTTPS targets
     if [[ "$url" == https://* ]]; then
       local hostport
@@ -1736,7 +1795,7 @@ web_scan() {
       fi
     fi
 
-    # Nuclei web scan
+    # Nuclei web scan (multi-pass for better coverage)
     if have nuclei; then
       local nuclei_cmd=(nuclei -u "$url" -severity "$NUCLEI_SEVERITY" -rate-limit "$RATE" -silent -o "$wout/nuclei.txt")
       [[ -n "$NUCLEI_TEMPLATES" ]] && nuclei_cmd+=(-t "$NUCLEI_TEMPLATES")
@@ -1745,6 +1804,12 @@ web_scan() {
         report_section_file "Nuclei ($url)" "$wout/nuclei.txt"
       else
         report_section_file "Nuclei Console ($url)" "$wout/nuclei_console.txt"
+      fi
+
+      # Deep mode: extra nuclei tag passes
+      if [[ "$INTENSITY" == "deep" ]]; then
+        run_cmd "Nuclei CVEs/misconfig/exposures ($url)" "$wout/nuclei_tags.txt" nuclei -u "$url" -tags cve,misconfig,exposure,default-login,tech -severity "$NUCLEI_SEVERITY" -rate-limit "$RATE" -silent -o "$wout/nuclei_tags.txt"
+        report_section_file "Nuclei Tags (deep) ($url)" "$wout/nuclei_tags.txt"
       fi
     fi
 
@@ -1756,6 +1821,12 @@ web_scan() {
       report_section_file "SQLMap ($url)" "$wout/sqlmap.txt"
     else
       debug "SQLMap skipped (not enabled or not installed)."
+    fi
+
+    # Security headers analysis
+    if have curl; then
+      run_shell "Security headers check ($url)" "$wout/security_headers.txt" "echo '=== Response Headers ==='; curl -skS -I -m 10 -A '$USER_AGENT' '$url' | sed -n '1,60p'"
+      report_section_file "Security Headers ($url)" "$wout/security_headers.txt"
     fi
 
     # Basic reflected parameter probe (non-exploitative marker reflection check)
@@ -1831,7 +1902,7 @@ vuln_scan() {
   # Optional brute-force checks (explicit opt-in)
   if [[ "$ENABLE_BRUTE" == "true" ]]; then
     warn "Brute-force module enabled. Ensure this is explicitly authorized."
-    report_append "### Brute Force (Opt-in)\n\nBrute force was enabled. Review outputs carefully.\n"
+    report_append "### Brute Force / Auth Checks (Opt-in)\n\nBrute force was enabled. Review outputs carefully.\n"
     if have hydra; then
       if port_open 22 && [[ -f "$USERLIST" ]]; then
         local pass_arg=()
@@ -1841,6 +1912,11 @@ vuln_scan() {
       fi
     else
       warn "hydra not installed; brute module skipped."
+    fi
+    # Kerbrute user enumeration (AD) - only if port 88 open
+    if (port_open 88 || port_open 389) && have kerbrute && [[ -f "$USERLIST" ]]; then
+      run_cmd "Kerbrute userenum (authorized)" "$out/kerbrute_userenum.txt" kerbrute userenum --dc "$TARGET_HOST" -d "$TARGET_HOST" "$USERLIST"
+      report_section_file "Kerbrute User Enum" "$out/kerbrute_userenum.txt"
     fi
   else
     report_append "### Brute Force\n\nSkipped (not enabled). Use --enable-brute only with explicit authorization.\n"
