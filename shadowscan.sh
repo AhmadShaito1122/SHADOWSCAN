@@ -796,7 +796,7 @@ for f in findings:
 def esc(x): return html.escape(str(x))
 
 rows=[]
-for f in findings[:500]:
+for f in findings:
     sev=esc(str(f.get('severity','info')).lower())
     src=esc(f.get('source',''))
     line=esc(f.get('line',''))
@@ -814,7 +814,7 @@ for dirpath,_,files in os.walk(root):
         try: size=os.path.getsize(p)
         except Exception: size=0
         art_rows.append((rel,size))
-art_rows=art_rows[:400]
+art_rows=art_rows[:5000]
 art_html = "\n".join("<tr><td>"+esc(r)+"</td><td>"+str(s)+"</td></tr>" for r,s in art_rows) or "<tr><td colspan='2'>No artifacts.</td></tr>"
 
 lines=[]
@@ -877,7 +877,12 @@ pre{white-space:pre-wrap;word-break:break-word;background:#0b1220;border:1px sol
     <button class="tabbtn" onclick="showView('raw',this)">Raw Report</button>
   </div>
   <div id="dashboard" class="view active"><h2>Dashboard (Full Report View)</h2><p class="small">Full structured report view. Use tabs for filtered views.</p>__BODY__</div>
-  <div id="findings" class="view"><h2>Findings (Auto-Extracted)</h2><p class="small">Heuristic extraction from tool outputs. Validate manually.</p><div style="overflow:auto; max-height:75vh;"><table><thead><tr><th>Severity</th><th>Source</th><th>Line</th><th>Evidence</th></tr></thead><tbody>__FINDINGS__</tbody></table></div></div>
+  <div id="findings" class="view"><h2>Findings (Auto-Extracted / All Results)</h2><p class="small">Heuristic extraction from tool outputs (all extracted rows shown). Validate manually.</p>
+<div style="margin:10px 0; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+  <input id="findingFilter" onkeyup="filterFindings()" placeholder="Filter findings (severity/source/text)..." style="flex:1; min-width:260px; padding:10px; border-radius:8px; border:1px solid #334155; background:#0b1220; color:#e5e7eb;">
+  <span class="small" id="findingCount"></span>
+</div>
+<div style="overflow:auto; max-height:75vh;"><table id="findingsTable"><thead><tr><th>Severity</th><th>Source</th><th>Line</th><th>Evidence</th></tr></thead><tbody>__FINDINGS__</tbody></table></div></div>
   <div id="artifacts" class="view"><h2>Artifacts / Evidence Files</h2><div style="overflow:auto; max-height:75vh;"><table><thead><tr><th>File</th><th>Size (bytes)</th></tr></thead><tbody>__ARTIFACTS__</tbody></table></div></div>
   <div id="raw" class="view"><h2>Raw Markdown Report</h2><pre>__RAW__</pre></div>
 </div>
@@ -888,6 +893,14 @@ function showView(id,btn){
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
 }
+function filterFindings(){
+  const q=(document.getElementById('findingFilter').value||'').toLowerCase();
+  const rows=document.querySelectorAll('#findingsTable tbody tr');
+  let shown=0;
+  rows.forEach(r=>{ const t=r.innerText.toLowerCase(); const ok=!q || t.includes(q); r.style.display=ok?'':'none'; if(ok) shown++; });
+  const c=document.getElementById('findingCount'); if(c) c.textContent = shown + ' / ' + rows.length + ' rows shown';
+}
+window.addEventListener('load', filterFindings);
 </script>
 </body></html>'''
 
