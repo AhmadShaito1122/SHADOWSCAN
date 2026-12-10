@@ -29,7 +29,7 @@ SHADOWSCAN runs a structured pentest workflow and generates a full report with e
 1. **Preflight & setup**
    - Confirms authorization
    - Detects installed tools (skips missing ones)
-   - Creates an output workspace (`recon/`, `network/`, `enum/`, `web/`, `vuln/`, `logs/`)
+   - Creates an output workspace (`recon/`, `network/`, `enum/`, `web/`, `vuln/`, `logs/`, `poc/`)
 2. **Reconnaissance**
    - DNS/WHOIS/headers/tech fingerprinting
    - Subdomain/OSINT discovery (passive/active depending on profile/tools)
@@ -45,11 +45,16 @@ SHADOWSCAN runs a structured pentest workflow and generates a full report with e
    - Nuclei/Nikto/Wapiti/Nmap HTTP scripts/SSL checks
    - Optional intrusive modules (only if enabled)
 6. **Vulnerability assessment & correlation**
-   - Nmap vuln/vulners checks
+   - Nmap vuln/vulners checks (XML parsed)
    - Searchsploit correlation (from Nmap XML)
-   - Indicator extraction (CVE/version/weak config patterns)
-7. **Reporting**
-   - Generates Markdown + HTML dashboard + JSON/CSV findings exports
+   - Nuclei JSONL + Nmap XML + text evidence parsing
+   - Confidence/correlation scoring and PoC/evidence snippets
+7. **Attackable assets / devices & machines (new)**
+   - Parses discovered hosts/services from Nmap XML
+   - Scores exposed/risky services and findings to rank attackable assets
+   - Exports asset inventory and attack-surface ranking
+8. **Reporting**
+   - Generates Markdown + HTML dashboard + JSON/CSV findings/assets exports
    - Saves raw tool outputs as evidence
 
 ---
@@ -61,14 +66,23 @@ SHADOWSCAN runs a structured pentest workflow and generates a full report with e
   - **Normal Test**: standard coverage (top 1000 TCP ports, core scans)
   - **Deep Test**: full coverage (all TCP ports, UDP top 100, extended scripts, deeper web/OSINT/vuln checks)
 - **Dynamic scan control**
-  - Modes: `full`, `network`, `web`
+  - Modes: `full`, `network`, `web`, `assets` (device/machine attack-surface discovery)
   - Phase selection: `--only` / `--skip`
   - `--config` (JSON profile/config), `--dry-run`, `--resume`, `--timeout`
 - **Multi-tool orchestration**
   - Uses many Kali tools when available and skips missing ones safely
+- **Attackable devices/machines feature (new)**
+  - Discovers live hosts/services (Nmap/XML parsing)
+  - Builds an asset inventory and ranks attackable assets by exposure/risk score
+  - Exports `logs/assets.json/csv` and `logs/attackable-assets.json/csv`
+  - HTML tab: **Attackable Assets** (ranked devices/machines with reasons/evidence)
+- **Real-finding improvements**
+  - Parses Nuclei JSONL and Nmap XML script outputs (plus text fallback)
+  - Correlates/dedupes findings and assigns confidence (`Confirmed/Likely/Needs Review`)
+  - Saves PoC/evidence snippets in `poc/` and confirmed subset exports
 - **Professional reporting (multi-view)**
-  - HTML dashboard with tabs: **Dashboard / Findings / Artifacts / Raw Report**
-  - Findings table shows **all extracted results** + filter/search box
+  - HTML dashboard with tabs: **Dashboard / Top Findings / All Findings / Attackable Assets / Screenshots / Artifacts / Raw Report**
+  - Findings table supports filter/search, export CSV/JSON, copy Markdown, and triage status import/export
   - Markdown report + JSON/CSV exports + raw evidence
 
 ---
@@ -117,6 +131,11 @@ sudo apt install -y nmap curl dnsutils whois python3 \
 
 Install additional tools as needed (e.g. `netexec`, `gowitness`, `kiterunner`, `dnsx`, `ldapdomaindump`, `kerbrute`).
 
+### Quick tool check (recommended)
+```bash
+for t in nmap curl python3 httpx nuclei nikto gobuster ffuf feroxbuster whatweb wafw00f subfinder amass dnsx naabu rustscan masscan testssl sslscan gowitness eyewitness searchsploit netexec enum4linux-ng smbmap rpcclient ldapsearch snmpwalk hydra sqlmap dalfox; do   command -v "$t" >/dev/null && echo "[OK] $t" || echo "[MISSING] $t"; done
+```
+
 ---
 
 ## Installation
@@ -142,7 +161,7 @@ sudo ./shadowscan.sh
 ```
 The menu lets you choose:
 - Target (IP/host/URL/CIDR)
-- Mode (`full` / `network` / `web`)
+- Mode (`full` / `network` / `web` / `assets`)
 - Profile (**Normal Test** / **Deep Test**)
 - Ports, dry-run, resume, timeout
 - Optional modules (SQLMap/brute/commix/dalfox/web helpers)
@@ -203,7 +222,7 @@ sudo ./shadowscan.sh -t https://example.com -m full --only web,vuln --authorized
 -t, --target <host|ip|url>       Target
 -L, --targets-file <file>        Targets file (one per line)
 -o, --output <dir>               Output directory
--m, --mode <network|web|full>    Scan mode (default: full)
+-m, --mode <network|web|full|assets>  Scan mode (default: full; assets = devices/machines attack-surface ranking)
 -i, --intensity <normal|deep>    Profile (default: normal)
 -p, --ports <spec>               top-100 | top-1000 | full | custom ports
     --rate <n>                   Scan rate hint
@@ -228,7 +247,7 @@ sudo ./shadowscan.sh -t https://example.com -m full --only web,vuln --authorized
     --resume                     Skip completed tool outputs
     --timeout <sec>              Per-tool timeout (0 = none)
     --max-runtime <min>          Max runtime (0 = unlimited)
-    --exclude <list>             Exclusions (report note)
+    --exclude <list>             Excluded targets/hosts (scope guard; skipped)
     --format <all|md|html|json>  Report format
 
 -v, --verbose                    Verbose logging
@@ -244,45 +263,43 @@ sudo ./shadowscan.sh -t https://example.com -m full --only web,vuln --authorized
 Each run creates a timestamped folder (or your `-o` folder):
 
 ```text
-shadowscan_<target>_<timestamp>/
-├── report.md
-├── report.html
-├── recon/
-├── network/
-├── enum/
-├── web/
-├── vuln/
+pentest_<target>_<timestamp>/
+├── report.md                      # Full Markdown report (evidence + findings)
+├── report.html                    # Professional multi-view HTML dashboard
+├── recon/                         # DNS/WHOIS/OSINT/subdomains/tech fingerprinting
+├── network/                       # Nmap/masscan/rustscan/naabu outputs (+ attack surface summary)
+├── enum/                          # SMB/FTP/SMTP/SNMP/LDAP/RDP/DB/NFS/SSH enum outputs
+├── web/                           # httpx/nikto/gobuster/ffuf/nuclei/wapiti/ssl/screenshots
+├── vuln/                          # Nmap vuln/vulners/searchsploit and vuln artifacts
+├── poc/                           # Auto-extracted PoC/evidence snippets for top findings
 └── logs/
-    ├── pentest.log
-    ├── run.meta
-    ├── config.json
-    ├── summary.json
-    ├── findings.json
-    └── findings.csv
+    ├── shadowscan.log             # Execution log
+    ├── tool_inventory.txt         # Detected/missing tools
+    ├── summary.json               # Machine-readable summary
+    ├── config.json               # Run configuration
+    ├── findings.json              # Extracted findings (all, normalized)
+    ├── findings.csv               # Extracted findings (CSV)
+    ├── findings-confirmed.json    # High-signal subset (Likely/Confirmed)
+    ├── findings-confirmed.csv     # High-signal subset (CSV)
+    ├── assets.json                # Discovered devices/machines inventory
+    ├── assets.csv                 # Asset inventory (CSV)
+    ├── attackable-assets.json     # Ranked attackable assets
+    └── attackable-assets.csv      # Ranked attackable assets (CSV)
 ```
 
-### HTML Dashboard (User-Friendly)
-Open `report.html` in a browser to view:
-- **Dashboard**: summary cards + full report view
-- **Findings**: all auto-extracted results (filter/search supported)
-- **Artifacts**: all saved evidence/output files
-- **Raw Report**: raw Markdown report
+### HTML Report Tabs
+- **Dashboard**: full report overview + metrics
+- **Top Findings**: prioritized findings (Critical/High/Medium first)
+- **All Findings**: all extracted findings with search/filter, CSV/JSON export, Markdown copy, triage status import/export
+- **Attackable Assets**: discovered devices/machines ranked by attack-surface/risk score (new feature)
+- **Screenshots**: web screenshots (if `gowitness`/`eyewitness` captured them)
+- **Artifacts**: all saved output/evidence files
+- **Raw Report**: full Markdown report in raw form
 
-Open it:
-```bash
-xdg-open ./scan_deep/report.html
-# or
-firefox ./scan_deep/report.html
-```
-
-### Other outputs
-- `report.md` = full professional Markdown report
-- `logs/findings.json` / `logs/findings.csv` = extracted findings (for triage/tracking)
-- `logs/summary.json` = machine-readable run summary
-- `logs/config.json` = scan configuration snapshot
-- `recon/network/enum/web/vuln/` = raw tool evidence
-
----
+### Findings Quality / "Real Findings" Notes
+- Findings are auto-extracted from tool-native outputs (Nuclei JSONL, Nmap XML, scan artifacts) plus text fallback.
+- Each finding includes severity, confidence, evidence, source, references (CVE when detected), and a PoC hint.
+- **Manual validation is still required** before reporting a vulnerability as confirmed/exploitable.
 
 ## Best Results (Real Findings)
 
@@ -322,3 +339,42 @@ SHADOWSCAN - Advanced Network & Web Penetration Testing Framework
 
 This project is provided for **authorized security testing and educational purposes only**.  
 The author is not responsible for misuse or damage caused by this tool.
+
+
+## Output Structure
+
+```text
+pentest_<target>_<timestamp>/
+├── report.md
+├── report.html
+├── recon/
+├── network/
+├── enum/
+├── web/
+├── vuln/
+├── poc/
+└── logs/
+    ├── shadowscan.log
+    ├── summary.json
+    ├── config.json
+    ├── findings.json / findings.csv
+    ├── findings-confirmed.json / findings-confirmed.csv
+    ├── assets.json / assets.csv
+    └── attackable-assets.json / attackable-assets.csv
+```
+
+## Full Tool Check (recommended before real scans)
+
+Run a quick check on your Kali system:
+
+```bash
+for t in nmap curl python3 httpx nuclei nikto gobuster ffuf feroxbuster whatweb wafw00f subfinder amass dnsx naabu rustscan masscan testssl sslscan gowitness eyewitness searchsploit netexec enum4linux-ng smbmap rpcclient ldapsearch snmpwalk hydra sqlmap dalfox; do command -v "$t" >/dev/null && echo "[OK] $t" || echo "[MISSING] $t"; done
+```
+
+Missing tools are skipped automatically, but coverage/real-finding quality improves when key tools are installed.
+
+## Notes on "Real Findings"
+
+- SHADOWSCAN prioritizes evidence from tool-native outputs (Nuclei JSONL, Nmap XML, service/web scan artifacts).
+- Findings are labeled **Likely / Needs Review / Confirmed** (triage in HTML) and should be manually validated.
+- Use only in authorized scopes. Do not run intrusive modules without permission.
